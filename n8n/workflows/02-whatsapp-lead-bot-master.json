@@ -1,0 +1,591 @@
+{
+  "id": "a2000002-0002-4002-8002-000000000002",
+  "name": "02 WhatsApp Lead Bot Master",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evolution-inbound",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "m1-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 400],
+      "webhookId": "evolution-inbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst data = body.data ?? body;\nconst key = data.key ?? {};\nif (key.fromMe) return [];\n\nconst sender = String(body.sender ?? data.sender ?? (key.remoteJid || '').replace('@s.whatsapp.net', '')).replace(/\\D/g, '');\nconst msg = data.message?.conversation\n  ?? data.message?.extendedTextMessage?.text\n  ?? data.message?.imageMessage?.caption\n  ?? '';\nif (!sender || !msg.trim()) return [];\n\nreturn [{\n  json: {\n    context_id: sender,\n    message: msg.trim(),\n    push_name: data.pushName ?? body.pushName ?? 'User'\n  }\n}];"
+      },
+      "id": "m1-extract",
+      "name": "Extract Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 400]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "minWords", "name": "minWords", "value": 3, "type": "number" },
+            { "id": "waitLong", "name": "waitLong", "value": 10, "type": "number" },
+            { "id": "waitShort", "name": "waitShort", "value": 20, "type": "number" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "m1-config",
+      "name": "Config Parameters",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [440, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Extract Message').first().json;\nconst config = $('Config Parameters').first().json;\nconst wordCount = input.message.split(/\\s+/).filter(w => w).length;\nconst waitSeconds = wordCount < config.minWords ? config.waitShort : config.waitLong;\n\nreturn [{\n  json: {\n    ...input,\n    waitSeconds,\n    current_ts: String(Date.now()),\n    buffer_key: `buffer:whatsapp:${input.context_id}`,\n    last_ts_key: `last_ts:${input.context_id}`,\n    session_key: `session:${input.context_id}`,\n    history_key: `history:${input.context_id}`,\n    buffer_entry: JSON.stringify({ text: input.message, timestamp: new Date().toISOString() })\n  }\n}];"
+      },
+      "id": "m1-wait-calc",
+      "name": "Determine Wait Time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 400]
+    },
+    {
+      "parameters": {
+        "operation": "push",
+        "list": "={{ $json.buffer_key }}",
+        "messageData": "={{ $json.buffer_entry }}"
+      },
+      "id": "m1-redis-push",
+      "name": "Redis Push Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [880, 400],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $('Determine Wait Time').item.json.last_ts_key }}",
+        "value": "={{ $('Determine Wait Time').item.json.current_ts }}"
+      },
+      "id": "m1-redis-set-ts",
+      "name": "Redis Set Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1100, 400],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "amount": "={{ $('Determine Wait Time').item.json.waitSeconds }}",
+        "unit": "seconds"
+      },
+      "id": "m1-wait",
+      "name": "Wait For Inactivity",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1320, 400],
+      "webhookId": "master-debounce-wait"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Determine Wait Time').item.json.last_ts_key }}",
+        "propertyName": "last_ts"
+      },
+      "id": "m1-redis-get-ts",
+      "name": "Redis Get Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1540, 400],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "ts-match",
+              "leftValue": "={{ $json.last_ts }}",
+              "rightValue": "={{ $('Determine Wait Time').item.json.current_ts }}",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "m1-if-win",
+      "name": "Is Winning Execution",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1760, 400]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Determine Wait Time').item.json.buffer_key }}",
+        "keyType": "list",
+        "propertyName": "buffer"
+      },
+      "id": "m1-redis-getall",
+      "name": "Redis Get Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1980, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Determine Wait Time').first().json;\nconst raw = $json.buffer ?? $json.propertyName ?? $json.value ?? $json.data ?? [];\nconst list = Array.isArray(raw) ? raw : (raw ? [raw] : []);\nconst buffer = list.map(x => {\n  try { return typeof x === 'string' ? JSON.parse(x) : x; }\n  catch { return null; }\n}).filter(Boolean);\nbuffer.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));\n\nreturn [{\n  json: {\n    combined_message: buffer.map(e => e.text).join('\\n'),\n    sender: ctx.context_id,\n    push_name: ctx.push_name,\n    buffer_key: ctx.buffer_key,\n    last_ts_key: ctx.last_ts_key,\n    session_key: ctx.session_key,\n    history_key: ctx.history_key\n  }\n}];"
+      },
+      "id": "m1-consolidate",
+      "name": "Consolidate Buffer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $json.buffer_key }}"
+      },
+      "id": "m1-redis-del-buf",
+      "name": "Redis Delete Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2420, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $('Consolidate Buffer').item.json.last_ts_key }}"
+      },
+      "id": "m1-redis-del-ts",
+      "name": "Redis Delete Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2640, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Consolidate Buffer').item.json.session_key }}",
+        "propertyName": "session_raw"
+      },
+      "id": "m1-redis-get-session",
+      "name": "Redis Get Session",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2860, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Consolidate Buffer').item.json.history_key }}",
+        "propertyName": "history_raw"
+      },
+      "id": "m1-redis-get-history",
+      "name": "Redis Get History",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [3080, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Consolidate Buffer').first().json;\nlet session = { phase: 'qualifying', pending_slots: [], selected_slot: null, lead: {} };\nlet history = [];\n\ntry {\n  if ($json.session_raw) session = { ...session, ...JSON.parse($json.session_raw) };\n} catch {}\ntry {\n  if ($json.history_raw) history = JSON.parse($json.history_raw);\n} catch {}\n\nif (!Array.isArray(history)) history = [];\nhistory = history.slice(-10);\n\nconst userContent = session.phase === 'offering_slots'\n  ? `Session phase: offering_slots. Available slots: ${JSON.stringify(session.pending_slots)}. User message: ${base.combined_message}`\n  : session.phase === 'confirming_booking'\n  ? `Session phase: confirming_booking. Selected slot: ${JSON.stringify(session.selected_slot)}. User message: ${base.combined_message}`\n  : base.combined_message;\n\nconst messages = [\n  ...history.map(h => ({ role: h.role, content: h.content })),\n  { role: 'user', content: userContent }\n];\n\nreturn [{\n  json: {\n    ...base,\n    session,\n    history,\n    claude_messages: messages,\n    claude_user_content: userContent\n  }\n}];"
+      },
+      "id": "m1-build-claude",
+      "name": "Build Claude Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3300, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-haiku-20241022\",\n  \"max_tokens\": 1024,\n  \"system\": [\n    {\n      \"type\": \"text\",\n      \"text\": \"You are a lead qualification and scheduling assistant for WhatsApp. Evaluate the user message and respond ONLY with valid JSON (no markdown fences) matching this schema: {\\\"qualified\\\": boolean, \\\"reason\\\": string, \\\"lead_name\\\": string, \\\"company\\\": string, \\\"lead_score\\\": number, \\\"conversation_summary\\\": string, \\\"intent\\\": \\\"qualify|schedule|general|confirm_booking\\\", \\\"reply_text\\\": string, \\\"selected_slot_iso\\\": string|null, \\\"attendee_email\\\": string|null}. Rules: set intent=schedule when user wants to book; intent=confirm_booking when picking a slot from offered options; include selected_slot_iso as ISO8601 UTC when user confirms a time; reply_text must be a friendly WhatsApp message under 500 chars.\",\n      \"cache_control\": { \"type\": \"ephemeral\" }\n    }\n  ],\n  \"messages\": {{ JSON.stringify($json.claude_messages) }}\n}",
+        "options": {}
+      },
+      "id": "m1-claude",
+      "name": "Claude Qualify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3520, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_ANTHROPIC_CREDENTIAL_ID", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Build Claude Context').first().json;\nconst content = $json.content?.[0]?.text ?? $json.message?.content ?? '';\nlet parsed = {};\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  parsed = {\n    qualified: false,\n    reason: 'Failed to parse AI response',\n    lead_name: base.push_name,\n    company: '',\n    lead_score: 0,\n    conversation_summary: base.combined_message,\n    intent: 'general',\n    reply_text: 'Thanks for your message. A team member will follow up shortly.',\n    selected_slot_iso: null,\n    attendee_email: null\n  };\n}\n\nconst status = parsed.qualified\n  ? (parsed.intent === 'confirm_booking' ? 'Scheduled' : 'Qualified')\n  : (parsed.intent === 'general' ? 'Pending' : 'Unqualified');\n\nreturn [{\n  json: {\n    ...base,\n    ai: parsed,\n    airtable_status: status,\n    phone_e164: base.sender\n  }\n}];"
+      },
+      "id": "m1-parse-claude",
+      "name": "Parse Claude Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3740, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/{{ encodeURIComponent($env.AIRTABLE_TABLE_NAME || 'Leads') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "=AND({Phone Number}='{{ $json.phone_e164 }}')"
+            }
+          ]
+        },
+        "options": { "response": { "response": { "fullResponse": true } } }
+      },
+      "id": "m1-airtable-search",
+      "name": "Airtable Search Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3960, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_AIRTABLE_CREDENTIAL_ID", "name": "Airtable PAT" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Parse Claude Response').first().json;\nconst search = $json.body ?? $json;\nconst records = search.records ?? [];\nconst fields = {\n  'Phone Number': lead.phone_e164,\n  'Lead Name': lead.ai.lead_name || lead.push_name,\n  'Company': lead.ai.company || '',\n  'Status': lead.airtable_status,\n  'Lead Score': lead.ai.lead_score || 0,\n  'Conversation Summary': lead.ai.conversation_summary || lead.combined_message,\n  'Last Interaction': new Date().toISOString()\n};\n\nreturn [{ json: { ...lead, airtable_fields: fields, existing_record_id: records[0]?.id ?? null } }];"
+      },
+      "id": "m1-airtable-map",
+      "name": "Map Airtable Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4180, 300]
+    },
+    {
+      "parameters": {
+        "method": "={{ $json.existing_record_id ? 'PATCH' : 'POST' }}",
+        "url": "={{ $json.existing_record_id ? `https://api.airtable.com/v0/${$env.AIRTABLE_BASE_ID}/${encodeURIComponent($env.AIRTABLE_TABLE_NAME || 'Leads')}/${$json.existing_record_id}` : `https://api.airtable.com/v0/${$env.AIRTABLE_BASE_ID}/${encodeURIComponent($env.AIRTABLE_TABLE_NAME || 'Leads')}` }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fields: $json.airtable_fields, typecast: true }) }}",
+        "options": {}
+      },
+      "id": "m1-airtable-upsert",
+      "name": "Airtable Upsert Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [4400, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_AIRTABLE_CREDENTIAL_ID", "name": "Airtable PAT" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Parse Claude Response').item.json.ai.intent }}",
+                    "rightValue": "schedule",
+                    "operator": { "type": "string", "operation": "equals" }
+                  },
+                  {
+                    "leftValue": "={{ $('Parse Claude Response').item.json.ai.qualified }}",
+                    "rightValue": true,
+                    "operator": { "type": "boolean", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "fetch_slots"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Parse Claude Response').item.json.ai.intent }}",
+                    "rightValue": "confirm_booking",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_booking"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "m1-route",
+      "name": "Route Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [4620, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst end = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);\nreturn [{\n  json: {\n    ...$('Parse Claude Response').first().json,\n    cal_start: now.toISOString(),\n    cal_end: end.toISOString()\n  }\n}];"
+      },
+      "id": "m1-cal-range",
+      "name": "Cal Slot Range",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4840, 120]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.cal.com/v2/slots",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "eventTypeId", "value": "={{ $env.CAL_EVENT_TYPE_ID }}" },
+            { "name": "startTime", "value": "={{ $json.cal_start }}" },
+            { "name": "endTime", "value": "={{ $json.cal_end }}" },
+            { "name": "timeZone", "value": "Africa/Lagos" }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "cal-api-version", "value": "2026-02-25" }]
+        },
+        "options": {}
+      },
+      "id": "m1-cal-slots",
+      "name": "Cal.com Fetch Slots",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [5060, 120],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_CAL_CREDENTIAL_ID", "name": "Cal.com API" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Cal Slot Range').first().json;\nconst slotsPayload = $json.data ?? $json;\nconst flat = [];\n\nif (slotsPayload && typeof slotsPayload === 'object') {\n  for (const [date, times] of Object.entries(slotsPayload)) {\n    if (Array.isArray(times)) {\n      for (const t of times.slice(0, 3)) flat.push(typeof t === 'string' ? t : t.start);\n    }\n  }\n}\n\nconst top = flat.slice(0, 5);\nconst lines = top.map((s, i) => `${i + 1}. ${s}`).join('\\n');\nconst reply = top.length\n  ? `Great news — you're qualified! Here are available consultation times (reply with the number or time):\\n${lines}`\n  : lead.ai.reply_text;\n\nconst session = { ...lead.session, phase: 'offering_slots', pending_slots: top, lead: lead.ai };\n\nreturn [{ json: { ...lead, reply_text: reply, session, pending_slots: top } }];"
+      },
+      "id": "m1-format-slots",
+      "name": "Format Slot Options",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5280, 120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cal.com/v2/bookings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "cal-api-version", "value": "2026-02-25" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"start\": \"{{ $('Parse Claude Response').item.json.ai.selected_slot_iso || $('Parse Claude Response').item.json.session.selected_slot }}\",\n  \"eventTypeId\": {{ Number($env.CAL_EVENT_TYPE_ID) }},\n  \"attendee\": {\n    \"name\": \"{{ $('Parse Claude Response').item.json.ai.lead_name || $('Parse Claude Response').item.json.push_name }}\",\n    \"email\": \"{{ $('Parse Claude Response').item.json.ai.attendee_email || 'lead+' + $('Parse Claude Response').item.json.sender + '@example.com' }}\",\n    \"timeZone\": \"Africa/Lagos\",\n    \"phoneNumber\": \"+{{ $('Parse Claude Response').item.json.sender }}\",\n    \"language\": \"en\"\n  },\n  \"location\": { \"type\": \"phone\" }\n}",
+        "options": {}
+      },
+      "id": "m1-cal-book",
+      "name": "Cal.com Create Booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [5060, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_CAL_CREDENTIAL_ID", "name": "Cal.com API" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Parse Claude Response').first().json;\nconst booking = $json.data ?? $json;\nconst uid = booking.uid ?? booking.id ?? 'confirmed';\nconst reply = `You're booked! Confirmation ID: ${uid}. We look forward to speaking with you.`;\nconst session = { phase: 'qualifying', pending_slots: [], selected_slot: null, lead: {} };\nreturn [{ json: { ...lead, reply_text: reply, session, airtable_status: 'Scheduled' } }];"
+      },
+      "id": "m1-booking-reply",
+      "name": "Booking Confirmation Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5280, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Parse Claude Response').first().json;\nreturn [{ json: { ...lead, reply_text: lead.ai.reply_text, session: lead.session } }];"
+      },
+      "id": "m1-default-reply",
+      "name": "Default Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4840, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.length ? [items[0]] : [];"
+      },
+      "id": "m1-merge-reply",
+      "name": "Pick Reply Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EVOLUTION_API_URL || 'http://evolution_api:8080' }}/message/sendText/{{ $env.EVOLUTION_INSTANCE || 'lead_booking_agent' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.EVOLUTION_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.sender }}\",\n  \"text\": {{ JSON.stringify($json.reply_text) }}\n}",
+        "options": {}
+      },
+      "id": "m1-send-wa",
+      "name": "Send WhatsApp Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [5720, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Pick Reply Payload').first().json;\nconst updatedHistory = [\n  ...(lead.history || []),\n  { role: 'user', content: lead.combined_message },\n  { role: 'assistant', content: lead.reply_text }\n].slice(-20);\nreturn [{\n  json: {\n    history_key: lead.history_key,\n    session_key: lead.session_key,\n    history_json: JSON.stringify(updatedHistory),\n    session_json: JSON.stringify(lead.session || { phase: 'qualifying', pending_slots: [], selected_slot: null, lead: {} })\n  }\n}];"
+      },
+      "id": "m1-prep-persist",
+      "name": "Prepare Persist State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5940, 300]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $json.history_key }}",
+        "value": "={{ $json.history_json }}"
+      },
+      "id": "m1-redis-save-history",
+      "name": "Redis Save History",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [6160, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $('Prepare Persist State').item.json.session_key }}",
+        "value": "={{ $('Prepare Persist State').item.json.session_json }}"
+      },
+      "id": "m1-redis-save-session",
+      "name": "Redis Save Session",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [6380, 300],
+      "credentials": { "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" } }
+    },
+    {
+      "parameters": {},
+      "id": "m1-stale",
+      "name": "Stale Execution Stop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1980, 520]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Extract Message", "type": "main", "index": 0 }]] },
+    "Extract Message": { "main": [[{ "node": "Config Parameters", "type": "main", "index": 0 }]] },
+    "Config Parameters": { "main": [[{ "node": "Determine Wait Time", "type": "main", "index": 0 }]] },
+    "Determine Wait Time": { "main": [[{ "node": "Redis Push Buffer", "type": "main", "index": 0 }]] },
+    "Redis Push Buffer": { "main": [[{ "node": "Redis Set Last TS", "type": "main", "index": 0 }]] },
+    "Redis Set Last TS": { "main": [[{ "node": "Wait For Inactivity", "type": "main", "index": 0 }]] },
+    "Wait For Inactivity": { "main": [[{ "node": "Redis Get Last TS", "type": "main", "index": 0 }]] },
+    "Redis Get Last TS": { "main": [[{ "node": "Is Winning Execution", "type": "main", "index": 0 }]] },
+    "Is Winning Execution": {
+      "main": [
+        [{ "node": "Redis Get Buffer", "type": "main", "index": 0 }],
+        [{ "node": "Stale Execution Stop", "type": "main", "index": 0 }]
+      ]
+    },
+    "Redis Get Buffer": { "main": [[{ "node": "Consolidate Buffer", "type": "main", "index": 0 }]] },
+    "Consolidate Buffer": { "main": [[{ "node": "Redis Delete Buffer", "type": "main", "index": 0 }]] },
+    "Redis Delete Buffer": { "main": [[{ "node": "Redis Delete Last TS", "type": "main", "index": 0 }]] },
+    "Redis Delete Last TS": { "main": [[{ "node": "Redis Get Session", "type": "main", "index": 0 }]] },
+    "Redis Get Session": { "main": [[{ "node": "Redis Get History", "type": "main", "index": 0 }]] },
+    "Redis Get History": { "main": [[{ "node": "Build Claude Context", "type": "main", "index": 0 }]] },
+    "Build Claude Context": { "main": [[{ "node": "Claude Qualify", "type": "main", "index": 0 }]] },
+    "Claude Qualify": { "main": [[{ "node": "Parse Claude Response", "type": "main", "index": 0 }]] },
+    "Parse Claude Response": { "main": [[{ "node": "Airtable Search Lead", "type": "main", "index": 0 }]] },
+    "Airtable Search Lead": { "main": [[{ "node": "Map Airtable Fields", "type": "main", "index": 0 }]] },
+    "Map Airtable Fields": { "main": [[{ "node": "Airtable Upsert Lead", "type": "main", "index": 0 }]] },
+    "Airtable Upsert Lead": { "main": [[{ "node": "Route Intent", "type": "main", "index": 0 }]] },
+    "Route Intent": {
+      "main": [
+        [{ "node": "Cal Slot Range", "type": "main", "index": 0 }],
+        [{ "node": "Cal.com Create Booking", "type": "main", "index": 0 }],
+        [{ "node": "Default Reply", "type": "main", "index": 0 }]
+      ]
+    },
+    "Cal Slot Range": { "main": [[{ "node": "Cal.com Fetch Slots", "type": "main", "index": 0 }]] },
+    "Cal.com Fetch Slots": { "main": [[{ "node": "Format Slot Options", "type": "main", "index": 0 }]] },
+    "Format Slot Options": { "main": [[{ "node": "Pick Reply Payload", "type": "main", "index": 0 }]] },
+    "Cal.com Create Booking": { "main": [[{ "node": "Booking Confirmation Reply", "type": "main", "index": 0 }]] },
+    "Booking Confirmation Reply": { "main": [[{ "node": "Pick Reply Payload", "type": "main", "index": 0 }]] },
+    "Default Reply": { "main": [[{ "node": "Pick Reply Payload", "type": "main", "index": 0 }]] },
+    "Pick Reply Payload": { "main": [[{ "node": "Send WhatsApp Reply", "type": "main", "index": 0 }]] },
+    "Send WhatsApp Reply": { "main": [[{ "node": "Prepare Persist State", "type": "main", "index": 0 }]] },
+    "Prepare Persist State": { "main": [[{ "node": "Redis Save History", "type": "main", "index": 0 }]] },
+    "Redis Save History": { "main": [[{ "node": "Redis Save Session", "type": "main", "index": 0 }]] }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": []
+}

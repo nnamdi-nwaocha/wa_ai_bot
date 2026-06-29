@@ -1,0 +1,221 @@
+{
+  "id": "a1000001-0001-4001-8001-000000000001",
+  "name": "01 WhatsApp Redis Debounce",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evolution-inbound-debounce-test",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "evolution-inbound-debounce-test"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst data = body.data ?? body;\nconst key = data.key ?? {};\nif (key.fromMe) return [];\n\nconst sender = String(body.sender ?? data.sender ?? (key.remoteJid || '').replace('@s.whatsapp.net', '')).replace(/\\D/g, '');\nconst msg = data.message?.conversation\n  ?? data.message?.extendedTextMessage?.text\n  ?? data.message?.imageMessage?.caption\n  ?? '';\nif (!sender || !msg.trim()) return [];\n\nreturn [{\n  json: {\n    context_id: sender,\n    message: msg.trim(),\n    push_name: data.pushName ?? body.pushName ?? 'User'\n  }\n}];"
+      },
+      "id": "a1b2c3d4-extract",
+      "name": "Extract Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "minWords", "name": "minWords", "value": 3, "type": "number" },
+            { "id": "waitLong", "name": "waitLong", "value": 10, "type": "number" },
+            { "id": "waitShort", "name": "waitShort", "value": 20, "type": "number" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-config",
+      "name": "Config Parameters",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Extract Message').first().json;\nconst config = $('Config Parameters').first().json;\nconst wordCount = input.message.split(/\\s+/).filter(w => w).length;\nconst waitSeconds = wordCount < config.minWords ? config.waitShort : config.waitLong;\n\nreturn [{\n  json: {\n    ...input,\n    waitSeconds,\n    current_ts: String(Date.now()),\n    buffer_key: `buffer:whatsapp:${input.context_id}`,\n    last_ts_key: `last_ts:${input.context_id}`,\n    buffer_entry: JSON.stringify({ text: input.message, timestamp: new Date().toISOString() })\n  }\n}];"
+      },
+      "id": "a1b2c3d4-wait-calc",
+      "name": "Determine Wait Time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "operation": "push",
+        "list": "={{ $json.buffer_key }}",
+        "messageData": "={{ $json.buffer_entry }}"
+      },
+      "id": "a1b2c3d4-redis-push",
+      "name": "Redis Push Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [880, 300],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $('Determine Wait Time').item.json.last_ts_key }}",
+        "value": "={{ $('Determine Wait Time').item.json.current_ts }}"
+      },
+      "id": "a1b2c3d4-redis-set-ts",
+      "name": "Redis Set Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1100, 300],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {
+        "amount": "={{ $('Determine Wait Time').item.json.waitSeconds }}",
+        "unit": "seconds"
+      },
+      "id": "a1b2c3d4-wait",
+      "name": "Wait For Inactivity",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1320, 300],
+      "webhookId": "debounce-wait-resume"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Determine Wait Time').item.json.last_ts_key }}",
+        "propertyName": "last_ts"
+      },
+      "id": "a1b2c3d4-redis-get-ts",
+      "name": "Redis Get Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1540, 300],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "ts-match",
+              "leftValue": "={{ $json.last_ts }}",
+              "rightValue": "={{ $('Determine Wait Time').item.json.current_ts }}",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-if-win",
+      "name": "Is Winning Execution",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1760, 300]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $('Determine Wait Time').item.json.buffer_key }}",
+        "keyType": "list",
+        "propertyName": "buffer"
+      },
+      "id": "a1b2c3d4-redis-getall",
+      "name": "Redis Get Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1980, 200],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Determine Wait Time').first().json;\nconst raw = $json.buffer ?? $json.propertyName ?? $json.value ?? $json.data ?? [];\nconst list = Array.isArray(raw) ? raw : (raw ? [raw] : []);\n\nconst buffer = list.map(x => {\n  try { return typeof x === 'string' ? JSON.parse(x) : x; }\n  catch { return null; }\n}).filter(Boolean);\n\nbuffer.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));\nconst combined_message = buffer.map(e => e.text).join('\\n');\n\nreturn [{\n  json: {\n    combined_message,\n    sender: ctx.context_id,\n    push_name: ctx.push_name,\n    buffer_key: ctx.buffer_key,\n    last_ts_key: ctx.last_ts_key,\n    fragment_count: buffer.length\n  }\n}];"
+      },
+      "id": "a1b2c3d4-consolidate",
+      "name": "Consolidate Buffer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 200]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $json.buffer_key }}"
+      },
+      "id": "a1b2c3d4-redis-del-buf",
+      "name": "Redis Delete Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2420, 200],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $('Consolidate Buffer').item.json.last_ts_key }}"
+      },
+      "id": "a1b2c3d4-redis-del-ts",
+      "name": "Redis Delete Last TS",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2640, 200],
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "Redis Local" }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-noop-stale",
+      "name": "Stale Execution Stop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1980, 420]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Extract Message", "type": "main", "index": 0 }]] },
+    "Extract Message": { "main": [[{ "node": "Config Parameters", "type": "main", "index": 0 }]] },
+    "Config Parameters": { "main": [[{ "node": "Determine Wait Time", "type": "main", "index": 0 }]] },
+    "Determine Wait Time": { "main": [[{ "node": "Redis Push Buffer", "type": "main", "index": 0 }]] },
+    "Redis Push Buffer": { "main": [[{ "node": "Redis Set Last TS", "type": "main", "index": 0 }]] },
+    "Redis Set Last TS": { "main": [[{ "node": "Wait For Inactivity", "type": "main", "index": 0 }]] },
+    "Wait For Inactivity": { "main": [[{ "node": "Redis Get Last TS", "type": "main", "index": 0 }]] },
+    "Redis Get Last TS": { "main": [[{ "node": "Is Winning Execution", "type": "main", "index": 0 }]] },
+    "Is Winning Execution": {
+      "main": [
+        [{ "node": "Redis Get Buffer", "type": "main", "index": 0 }],
+        [{ "node": "Stale Execution Stop", "type": "main", "index": 0 }]
+      ]
+    },
+    "Redis Get Buffer": { "main": [[{ "node": "Consolidate Buffer", "type": "main", "index": 0 }]] },
+    "Consolidate Buffer": { "main": [[{ "node": "Redis Delete Buffer", "type": "main", "index": 0 }]] },
+    "Redis Delete Buffer": { "main": [[{ "node": "Redis Delete Last TS", "type": "main", "index": 0 }]] }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": []
+}

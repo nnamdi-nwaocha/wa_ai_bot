@@ -1,0 +1,92 @@
+{
+  "id": "a3000003-0003-4003-8003-000000000003",
+  "name": "03 Daily Lead Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 22 * * *"
+            }
+          ]
+        }
+      },
+      "id": "d1-schedule",
+      "name": "Daily 22:00 Lagos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/{{ encodeURIComponent($env.AIRTABLE_TABLE_NAME || 'Leads') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "IS_SAME({Last Interaction}, TODAY(), 'day')"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d1-airtable-search",
+      "name": "Airtable Today Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_AIRTABLE_CREDENTIAL_ID", "name": "Airtable PAT" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const records = $json.records ?? [];\nif (!records.length) {\n  return [{ json: { report_text: 'Daily Lead Report\\n\\nNo new interactions today.', lead_count: 0 } }];\n}\n\nconst lines = records.map((r, i) => {\n  const f = r.fields || {};\n  return `${i + 1}. ${f['Lead Name'] || 'Unknown'} | ${f['Company'] || '-'} | Score: ${f['Lead Score'] ?? 0} | ${f['Status'] || 'Pending'}`;\n});\n\nconst qualified = records.filter(r => r.fields?.Status === 'Qualified' || r.fields?.Status === 'Scheduled').length;\nconst report = [\n  `Daily Lead Report — ${new Date().toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' })}`,\n  '',\n  `Total interactions: ${records.length}`,\n  `Qualified/Scheduled: ${qualified}`,\n  '',\n  ...lines\n].join('\\n');\n\nreturn [{ json: { report_text: report, lead_count: records.length } }];"
+      },
+      "id": "d1-format",
+      "name": "Format Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EVOLUTION_API_URL || 'http://evolution_api:8080' }}/message/sendText/{{ $env.EVOLUTION_INSTANCE || 'lead_booking_agent' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.EVOLUTION_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $env.OWNER_WHATSAPP_NUMBER }}\",\n  \"text\": {{ JSON.stringify($json.report_text) }}\n}",
+        "options": {}
+      },
+      "id": "d1-send-owner",
+      "name": "Send Report To Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300]
+    }
+  ],
+  "connections": {
+    "Daily 22:00 Lagos": { "main": [[{ "node": "Airtable Today Leads", "type": "main", "index": 0 }]] },
+    "Airtable Today Leads": { "main": [[{ "node": "Format Report", "type": "main", "index": 0 }]] },
+    "Format Report": { "main": [[{ "node": "Send Report To Owner", "type": "main", "index": 0 }]] }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Lagos"
+  },
+  "staticData": null,
+  "tags": []
+}

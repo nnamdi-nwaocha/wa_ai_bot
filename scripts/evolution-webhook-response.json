@@ -1,0 +1,1 @@
+{"id":"cmqzpkd8w0005pc5ppqbmaifa","url":"http://n8n:5678/webhook/evolution-inbound","headers":null,"enabled":true,"events":["MESSAGES_UPSERT"],"webhookByEvents":false,"webhookBase64":false,"createdAt":"2026-06-29T21:06:47.696Z","updatedAt":"2026-06-29T21:45:11.046Z","instanceId":"e6faa035-250a-4bd6-a702-e93998c0fa7d"}
